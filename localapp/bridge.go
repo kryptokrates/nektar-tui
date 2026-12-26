@@ -593,26 +593,6 @@ func (b *bridgeServer) handleExportMarkdown(w http.ResponseWriter, r *http.Reque
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": detail, "outDir": outDir})
 }
 
-func (b *bridgeServer) handleVerify(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Input string `json:"input"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
-		writeBridgeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if b.cfg.VerifyToken == nil {
-		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("verify handler unavailable"))
-		return
-	}
-	out, err := b.cfg.VerifyToken(r.Context(), strings.TrimSpace(req.Input))
-	if err != nil {
-		writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": false, "verdict": "red", "detail": err.Error()})
-		return
-	}
-	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "verdict": "green", "detail": out})
-}
-
 func (b *bridgeServer) handleStartEngines(w http.ResponseWriter, r *http.Request) {
 	if b.cfg.StartEngines == nil {
 		writeBridgeErr(w, http.StatusServiceUnavailable, errors.New("start handler unavailable"))
@@ -715,12 +695,15 @@ func (b *bridgeServer) proxyLoopback(w http.ResponseWriter, r *http.Request, bas
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	for _, hdr := range []string{"Content-Type", "Content-Disposition"} {
+	for _, hdr := range []string{"Content-Type", "Content-Disposition", "ETag"} {
 		if v := resp.Header.Get(hdr); v != "" {
 			w.Header().Set(hdr, v)
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
+	if resp.StatusCode == http.StatusNotModified {
+		return
+	}
 	if isSSE {
 		streamSSEResponse(w, resp.Body)
 		return
@@ -733,6 +716,11 @@ func applyUpstreamHeaders(upReq, r *http.Request, token string) {
 		upReq.Header.Set("Content-Type", ct)
 	} else if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
 		upReq.Header.Set("Content-Type", "application/json")
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
+			upReq.Header.Set("If-None-Match", inm)
+		}
 	}
 	if token != "" {
 		upReq.Header.Set("Authorization", "Bearer "+token)

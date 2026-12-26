@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>nektar — Memory &amp; Rules</title>
+  <title>nektar · Memory &amp; Rules</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/vendor/xyflow.css">
   <link rel="stylesheet" href="/theme.css">
 </head>
 <body>
@@ -18,8 +19,8 @@
             <span>nektar</span>
           </button>
           <span id="status-dot" class="dot dot-boot" title="Engine status"></span>
-          <label class="space-pill-wrap" title="Active Memory Space">
-            <select id="space-select" class="space-select" aria-label="Active Memory Space"></select>
+          <label class="space-pill-wrap" title="Active Project Space">
+            <select id="space-select" class="space-select" aria-label="Active Project Space"></select>
           </label>
         </div>
 
@@ -31,15 +32,11 @@
             <span>Memory</span>
             <span id="badge-memory" class="tab-badge hidden">0</span>
           </button>
-          <button id="tab-vault" class="pill-tab" role="tab" type="button" data-tab="vault" title="Alt+3">
-            <span>Vault</span>
-            <span id="badge-vault" class="tab-badge hidden">0</span>
-          </button>
-          <button id="tab-law" class="pill-tab" role="tab" type="button" data-tab="law" title="Alt+4">
+          <button id="tab-law" class="pill-tab" role="tab" type="button" data-tab="law" title="Alt+3">
             <span>Rules</span>
             <span id="badge-law" class="tab-badge hidden">0</span>
           </button>
-          <button id="tab-proofs" class="pill-tab" role="tab" type="button" data-tab="proofs" title="Alt+5">
+          <button id="tab-proofs" class="pill-tab" role="tab" type="button" data-tab="proofs" title="Alt+4">
             <span>Proofs</span>
           </button>
         </nav>
@@ -50,20 +47,20 @@
             <span>Ctrl+K</span>
           </button>
           <button id="new-fragment-btn" class="primary-btn sm" type="button">
-            <span>+ Fragment</span>
+            <span id="new-fragment-label">+ Fragment</span>
           </button>
           <div class="menu-wrap">
             <button id="more-menu-btn" class="icon-btn" type="button" aria-label="More">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
-              <span id="oracle-live-dot" class="live-indicator-dot hidden"></span>
+              <span id="wallet-alert-dot" class="live-indicator-dot hidden"></span>
             </button>
             <div id="more-menu" class="popover hidden">
               <button class="pop-item" type="button" data-overflow="agents">
-                <span>Agents &amp; Health</span>
+                <span>AI tools &amp; health</span>
               </button>
-              <button class="pop-item" type="button" data-overflow="oracles">
-                <span>Creator / Live Oracles</span>
-                <span id="oracle-menu-pill" class="pill pill-amber hidden">live</span>
+              <button class="pop-item" type="button" data-overflow="wallet">
+                <span>Wallet</span>
+                <span id="wallet-menu-pill" class="pill mono hidden"></span>
               </button>
               <button class="pop-item" type="button" id="menu-materialize-btn">
                 <span>Materialize .md Exit…</span>
@@ -87,11 +84,8 @@
       <!-- 1. LIVE TAB: Interactive Startpage Hub SVG + Defense Digest + Fragment Todos & Pulse -->
       <section id="view-live"></section>
 
-      <!-- 2. MEMORY TAB: All-Spaces Context & Public Feed + Inline Human Edit + Lineage & Handoff Keys -->
+      <!-- 2. MEMORY TAB: Unified Memories (Context & Public) + Vault Sub-Tab (Secrets & Handles) -->
       <section id="view-memory" class="hidden"></section>
-
-      <!-- 2b. VAULT TAB: Separated Secrets & Doors ([!LOCK] + bsecret://) with 30s RAM Reveal -->
-      <section id="view-vault" class="hidden"></section>
 
       <!-- 3. RULES TAB: Animated .flow Gate Tester + Fragment Rules + Pinned Rules + Skip Hashes -->
       <section id="view-law" class="hidden"></section>
@@ -99,13 +93,13 @@
       <!-- 4. PROOFS TAB: In-Memory Offline Verify Dropzone + Signed Verdicts + Access Log -->
       <section id="view-proofs" class="hidden"></section>
 
-      <!-- OVERFLOW IN-PLACE VIEW: Agents & Health · Creator Oracles · Settings -->
+      <!-- OVERFLOW IN-PLACE VIEW: Agents & Health · BRC-100 Wallet · Settings -->
       <section id="view-overflow" class="hidden"></section>
     </main>
 
-    <!-- Modal Dialog (also used for + Fragment, Handoff Keys, Ctrl+K Jump) -->
+    <!-- Modal Dialog (used for + Fragment, + Secret, Clearance KeyRings, Ctrl+K Jump) -->
     <div id="modal-backdrop" class="modal-backdrop hidden">
-      <div class="modal-card">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div class="modal-head">
           <h3 id="modal-title" class="modal-title">Action</h3>
           <button id="modal-close" class="icon-btn sm" type="button" aria-label="Close">×</button>

@@ -14,10 +14,34 @@ func (b *bridgeServer) registerUXHostRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/host/skip-patterns", b.withSession(b.handleHostSkipPatterns))
 	mux.HandleFunc("/api/host/defense-webhook", b.withSession(b.handleHostDefenseWebhook))
 	mux.HandleFunc("/api/host/promote-public", b.withSession(b.handleHostPromotePublic))
+	mux.HandleFunc("/api/host/test-connections", b.withSession(b.handleHostTestConnections))
 	b.registerGlassWallHostRoutes(mux)
 	mux.HandleFunc("/api/host/memory-events", b.withSessionQuery(b.handleHostMemoryEvents))
 	mux.HandleFunc("/api/host/judge-events", b.withSessionQuery(b.handleHostJudgeEvents))
 	mux.HandleFunc("/api/host/gate-events", b.withSessionQuery(b.handleHostGateEvents))
+}
+
+func (b *bridgeServer) handleHostTestConnections(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ClientID string `json:"clientId"`
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	}
+	cid := strings.TrimSpace(req.ClientID)
+	if cid == "" {
+		cid = strings.TrimSpace(r.URL.Query().Get("client"))
+	}
+	rel := "/v1/connections?probe=1"
+	if cid != "" {
+		rel += "&client=" + url.QueryEscape(cid)
+	}
+	ep := b.resolveEndpoints()
+	proxyReq := r.Clone(r.Context())
+	proxyReq.Method = http.MethodGet
+	proxyReq.Body = http.NoBody
+	proxyReq.URL.RawQuery = strings.TrimPrefix(rel, "/v1/connections?")
+	b.proxyLoopback(w, proxyReq, ep.JudgeURL, ep.JudgeToken, "/v1/connections", false)
 }
 
 // handleVerifyUX verifies nektarr1.* tokens or in-memory drag-and-drop (.receipt.json, lawbook .json) payloads

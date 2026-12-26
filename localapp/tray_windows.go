@@ -28,6 +28,7 @@ var (
 	procDestroyMenu         = modUser32.NewProc("DestroyMenu")
 	procTrackPopupMenu      = modUser32.NewProc("TrackPopupMenu")
 	procGetCursorPos        = modUser32.NewProc("GetCursorPos")
+	procGetSystemMetrics    = modUser32.NewProc("GetSystemMetrics")
 	procCreateIconIndirect  = modUser32.NewProc("CreateIconIndirect")
 	procDestroyIcon         = modUser32.NewProc("DestroyIcon")
 	procCreateDIBSection    = modGdi32.NewProc("CreateDIBSection")
@@ -52,6 +53,12 @@ const (
 	nifIcon    = 0x00000002
 	nifTip     = 0x00000004
 	nifInfo    = 0x00000010
+
+	niifInfo      = 0x00000001
+	niifUser      = 0x00000004
+	niifLargeIcon = 0x00000020
+
+	smCxIcon = 11
 
 	mfString    = 0x00000000
 	mfChecked   = 0x00000008
@@ -116,6 +123,7 @@ type trayController struct {
 	hwnd         uintptr
 	origWndProc  uintptr
 	icon         uintptr
+	balloonIcon  uintptr
 	wv           webview2.WebView
 	bridge       *bridgeServer
 	quitting     atomic.Bool
@@ -145,9 +153,14 @@ func attachTrayAndCloseHide(hwnd uintptr, wv webview2.WebView, bridge *bridgeSer
 			wmTaskbarCreated = uint32(msgID) //nolint:gosec // G115: Win32 message ID fits uint32
 		}
 	}
-	tc.icon = createAmberNektarIcon()
+	tc.icon = createNektarIcon(32)
+	tc.balloonIcon = createNektarIcon(balloonIconSize())
 	if tc.icon != 0 {
 		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, 0, tc.icon)
+	}
+	if big := tc.balloonIcon; big != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, 1, big)
+	} else if tc.icon != 0 {
 		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, 1, tc.icon)
 	}
 
@@ -201,15 +214,33 @@ func (tc *trayController) showBackgroundNoticeOnce() {
 	if tc == nil || tc.hwnd == 0 || tc.balloonShown.Swap(true) {
 		return
 	}
+	nid := buildBackgroundNoticeNID(tc.hwnd, tc.icon, tc.balloonIcon)
+	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
+func buildBackgroundNoticeNID(hwnd, smallIcon, balloonIcon uintptr) notifyIconDataW {
 	var nid notifyIconDataW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
-	nid.HWnd = tc.hwnd
+	nid.HWnd = hwnd
 	nid.UID = 1
 	nid.UFlags = nifInfo
-	copyUTF16(nid.SzInfoTitle[:], "Nektar still protecting your AI agents")
+	if smallIcon != 0 {
+		nid.UFlags |= nifIcon
+		nid.HIcon = smallIcon
+	}
+	copyUTF16(nid.SzInfoTitle[:], "Nektar is still protecting your AI agents")
 	copyUTF16(nid.SzInfo[:], "Memory & Rules keep running in the background. Click the Nektar tray icon anytime to reopen or stop.")
-	nid.DwInfoFlags = 0x00000001 // NIIF_INFO
-	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	switch {
+	case balloonIcon != 0:
+		nid.DwInfoFlags = niifUser | niifLargeIcon
+		nid.HBalloonIcon = balloonIcon
+	case smallIcon != 0:
+		nid.DwInfoFlags = niifUser
+		nid.HBalloonIcon = smallIcon
+	default:
+		nid.DwInfoFlags = niifInfo
+	}
+	return nid
 }
 
 func (tc *trayController) cleanup() {
@@ -228,6 +259,10 @@ func (tc *trayController) cleanup() {
 	if tc.icon != 0 {
 		_, _, _ = procDestroyIcon.Call(tc.icon)
 		tc.icon = 0
+	}
+	if tc.balloonIcon != 0 {
+		_, _, _ = procDestroyIcon.Call(tc.balloonIcon)
+		tc.balloonIcon = 0
 	}
 }
 
@@ -325,14 +360,26 @@ func copyUTF16(dst []uint16, s string) {
 	copy(dst, u)
 }
 
-// createAmberNektarIcon builds a crisp 32x32 ARGB Win32 HICON from the official embedded
+func balloonIconSize() int {
+	sz := 64
+	if procGetSystemMetrics.Find() == nil {
+		if sysSz, _, _ := procGetSystemMetrics.Call(smCxIcon); sysSz > uintptr(sz) && sysSz <= 256 {
+			sz = int(sysSz) //nolint:gosec // G115: bounded to <= 256
+		}
+	}
+	return sz
+}
+
+// createNektarIcon builds a crisp ARGB Win32 HICON from the official embedded
 // assets/icon-192.png (smiling honey droplet mascot) using area-averaged downsampling and rounded corners.
-func createAmberNektarIcon() uintptr {
-	const sz = 32
+func createNektarIcon(sz int) uintptr {
+	if sz <= 0 {
+		return 0
+	}
 	hdr := bitmapInfoHeader{
 		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
-		BiWidth:       sz,
-		BiHeight:      -sz, // top-down DIB
+		BiWidth:       int32(sz),  //nolint:gosec // G115: icon dimension fits int32
+		BiHeight:      -int32(sz), //nolint:gosec // G115: negative height = top-down DIB
 		BiPlanes:      1,
 		BiBitCount:    32,
 		BiCompression: 0,
@@ -349,7 +396,7 @@ func createAmberNektarIcon() uintptr {
 		return 0
 	}
 	maskBytes := make([]byte, (sz*sz)/8)
-	hbmMask, _, _ := procCreateBitmap.Call(sz, sz, 1, 1, uintptr(unsafe.Pointer(&maskBytes[0])))
+	hbmMask, _, _ := procCreateBitmap.Call(uintptr(sz), uintptr(sz), 1, 1, uintptr(unsafe.Pointer(&maskBytes[0])))
 	if hbmMask == 0 {
 		return 0
 	}
@@ -361,6 +408,9 @@ func createAmberNektarIcon() uintptr {
 }
 
 func renderOfficialIconPixels(dst []uint32, sz int) bool {
+	if sz <= 0 || len(dst) < sz*sz {
+		return false
+	}
 	raw, err := embeddedAssets.ReadFile("assets/icon-192.png")
 	if err != nil {
 		return false
@@ -375,7 +425,7 @@ func renderOfficialIconPixels(dst []uint32, sz int) bool {
 		return false
 	}
 	// Area-average each destination pixel across its source block with anti-aliased rounded square mask.
-	const cornerR = 6.5
+	cornerR := float64(sz) * 6.5 / 32.0
 	for y := range sz {
 		y0 := b.Min.Y + y*srcH/sz
 		y1 := max(y0+1, b.Min.Y+(y+1)*srcH/sz)
@@ -393,15 +443,16 @@ func renderOfficialIconPixels(dst []uint32, sz int) bool {
 					n++
 				}
 			}
-			alpha := float64(sa/n) * roundedRectCoverage(float64(x)+0.5, float64(y)+0.5, float64(sz), cornerR)
-			a := uint32(alpha + 0.5)
+			// Go's RGBA() returns premultiplied channels, so multiply RGB and A by cov only once.
+			cov := roundedRectCoverage(float64(x)+0.5, float64(y)+0.5, float64(sz), cornerR)
+			a := uint32(float64(sa/n)*cov + 0.5)
 			if a == 0 {
 				dst[y*sz+x] = 0
 				continue
 			}
-			r := uint32(float64(sr/n)*alpha/255.0 + 0.5)
-			g := uint32(float64(sg/n)*alpha/255.0 + 0.5)
-			bl := uint32(float64(sb/n)*alpha/255.0 + 0.5)
+			r := uint32(float64(sr/n)*cov + 0.5)
+			g := uint32(float64(sg/n)*cov + 0.5)
+			bl := uint32(float64(sb/n)*cov + 0.5)
 			dst[y*sz+x] = (a << 24) | (r << 16) | (g << 8) | bl
 		}
 	}

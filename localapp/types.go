@@ -37,6 +37,9 @@ type GateDecision struct {
 	Category  string `json:"category"`
 	RuleSpace string `json:"ruleSpace,omitempty"`
 	ToolClass string `json:"toolClass,omitempty"`
+	Prefix    string `json:"prefix,omitempty"`
+	Seq       int64  `json:"seq,omitempty"`
+	HDP       string `json:"hdp,omitempty"`
 	Why       string `json:"why"`
 	Receipt   string `json:"receipt,omitempty"`
 }

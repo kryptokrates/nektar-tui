@@ -2,6 +2,7 @@ package localapp
 
 import (
 	"bufio"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -134,8 +135,8 @@ func normalizeSSEPayload(topic, rawData string) string {
 	return string(b)
 }
 
-// handleHostGateEvents watches local gate decisions (~/.nektar/gate-triggers.json via LoadGateDecisions)
-// so out-of-process `nektar gate` calls push live to the Control Panel within ~1 second.
+// handleHostGateEvents streams live `"gate"` frames directly from Judge's EventBus (`/events`)
+// while reconciling local pre-network fence decisions (`LoadGateDecisions`) on a relaxed 10s fallback.
 func (b *bridgeServer) handleHostGateEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -149,61 +150,193 @@ func (b *bridgeServer) handleHostGateEvents(w http.ResponseWriter, r *http.Reque
 	_, _ = fmt.Fprintf(w, "data: {\"topic\":\"connected\",\"kind\":\"gate\"}\n\n")
 	flusher.Flush()
 
-	if b.cfg.LoadGateDecisions == nil {
-		<-r.Context().Done()
-		return
-	}
 	seenKey := func(d GateDecision) string {
-		return fmt.Sprintf("%d|%s|%s|%s|%s", d.AtUnix, d.Agent, d.Decision, d.Category, d.Why)
+		return fmt.Sprintf("%d|%s|%s|%s|%s", d.AtUnix, d.Agent, strings.ToUpper(d.Decision), d.RuleSpace, d.Receipt)
 	}
 	seen := make(map[string]bool)
-	for _, d := range b.cfg.LoadGateDecisions() {
-		seen[seenKey(d)] = true
+	if b.cfg.LoadGateDecisions != nil {
+		for _, d := range b.cfg.LoadGateDecisions() {
+			seen[seenKey(d)] = true
+		}
 	}
 
-	pollTicker := time.NewTicker(1 * time.Second)
+	judgeCh := make(chan map[string]any, 32)
+	go b.streamJudgeGateFrames(r.Context(), judgeCh)
+
+	pollTicker := time.NewTicker(2 * time.Second)
 	defer pollTicker.Stop()
 	pingCount := 0
+	rememberSeen := func(k string) bool {
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		if len(seen) > 2000 {
+			seen = map[string]bool{k: true}
+		}
+		return true
+	}
+
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case ev := <-judgeCh:
+			atUnix, _ := ev["atUnix"].(float64)
+			agent, _ := ev["agent"].(string)
+			dec, _ := ev["decision"].(string)
+			sp, _ := ev["ruleSpace"].(string)
+			rcpt, _ := ev["receipt"].(string)
+			k := fmt.Sprintf("%d|%s|%s|%s|%s", int64(atUnix), agent, strings.ToUpper(dec), sp, rcpt)
+			if !rememberSeen(k) {
+				continue
+			}
+			if raw, err := json.Marshal(ev); err == nil {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", string(raw))
+				flusher.Flush()
+			}
 		case <-pollTicker.C:
 			pingCount++
-			cur := b.cfg.LoadGateDecisions()
 			emitted := false
-			for i := len(cur) - 1; i >= 0; i-- {
-				d := cur[i]
-				k := seenKey(d)
-				if seen[k] {
-					continue
-				}
-				seen[k] = true
-				if len(seen) > 2000 {
-					seen = map[string]bool{k: true}
-				}
-				raw, err := json.Marshal(map[string]any{
-					"topic":     "gate",
-					"kind":      strings.ToLower(d.Decision),
-					"agent":     d.Agent,
-					"decision":  d.Decision,
-					"category":  d.Category,
-					"ruleSpace": d.RuleSpace,
-					"toolClass": d.ToolClass,
-					"why":       d.Why,
-					"receipt":   d.Receipt,
-					"atUnix":    d.AtUnix,
-				})
-				if err == nil {
-					_, _ = fmt.Fprintf(w, "data: %s\n\n", string(raw))
-					flusher.Flush()
-					emitted = true
+			if b.cfg.LoadGateDecisions != nil {
+				cur := b.cfg.LoadGateDecisions()
+				for i := len(cur) - 1; i >= 0; i-- {
+					d := cur[i]
+					if !rememberSeen(seenKey(d)) {
+						continue
+					}
+					raw, err := json.Marshal(map[string]any{
+						"topic":     "gate",
+						"kind":      strings.ToLower(d.Decision),
+						"agent":     d.Agent,
+						"decision":  d.Decision,
+						"category":  d.Category,
+						"ruleSpace": d.RuleSpace,
+						"toolClass": d.ToolClass,
+						"why":       d.Why,
+						"receipt":   d.Receipt,
+						"atUnix":    d.AtUnix,
+					})
+					if err == nil {
+						_, _ = fmt.Fprintf(w, "data: %s\n\n", string(raw))
+						flusher.Flush()
+						emitted = true
+					}
 				}
 			}
-			if !emitted && pingCount%25 == 0 {
+			if !emitted && pingCount%15 == 0 {
 				_, _ = fmt.Fprintf(w, ": keepalive\n\n")
 				flusher.Flush()
 			}
 		}
+	}
+}
+
+func (b *bridgeServer) streamJudgeGateFrames(ctx context.Context, out chan<- map[string]any) {
+	for ctx.Err() == nil {
+		b.consumeJudgeGateSSEOnce(ctx, out)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func (b *bridgeServer) consumeJudgeGateSSEOnce(ctx context.Context, out chan<- map[string]any) {
+	ep := b.resolveEndpoints()
+	base := strings.TrimRight(strings.TrimSpace(ep.JudgeURL), "/")
+	if !strings.HasPrefix(base, "http://127.0.0.1:") && !strings.HasPrefix(base, "http://localhost:") {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/events", nil) //nolint:gosec // G704: loopback daemon URL verified above
+	if err != nil {
+		return
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	if ep.JudgeToken != "" {
+		req.Header.Set("Authorization", "Bearer "+ep.JudgeToken)
+	}
+	resp, err := b.streamCli.Do(req) //nolint:gosec // G704: loopback daemon URL verified above
+	if err != nil {
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 16*1024), 256*1024)
+	var curEvent string
+	var dataLines []string
+	flush := func() {
+		if len(dataLines) == 0 {
+			curEvent = ""
+			return
+		}
+		raw := strings.Join(dataLines, "\n")
+		dataLines = nil
+		evTopic := curEvent
+		curEvent = ""
+		frame := extractGateFrameFromJudgeSSE(evTopic, raw)
+		if frame == nil {
+			return
+		}
+		select {
+		case out <- frame:
+		case <-ctx.Done():
+		}
+	}
+	for sc.Scan() {
+		ln := sc.Text()
+		if ln == "" {
+			flush()
+			continue
+		}
+		if after, ok := strings.CutPrefix(ln, "event:"); ok {
+			curEvent = strings.TrimSpace(after)
+			continue
+		}
+		if after, ok := strings.CutPrefix(ln, "data:"); ok {
+			dataLines = append(dataLines, strings.TrimSpace(after))
+		}
+	}
+	flush()
+}
+
+func extractGateFrameFromJudgeSSE(eventTopic, rawData string) map[string]any {
+	var env map[string]any
+	if err := json.Unmarshal([]byte(rawData), &env); err != nil || env == nil {
+		return nil
+	}
+	topic, _ := env["topic"].(string)
+	if topic == "" {
+		topic = eventTopic
+	}
+	if topic != "gate" {
+		return nil
+	}
+	payload, _ := env["payload"].(map[string]any)
+	if payload == nil {
+		payload = env
+	}
+	kind, _ := env["kind"].(string)
+	dec, _ := payload["decision"].(string)
+	if dec == "" {
+		dec = strings.ToUpper(kind)
+	}
+	if kind == "" {
+		kind = strings.ToLower(dec)
+	}
+	return map[string]any{
+		"topic":     "gate",
+		"kind":      kind,
+		"agent":     payload["agent"],
+		"decision":  dec,
+		"ruleSpace": payload["ruleSpace"],
+		"toolClass": payload["toolClass"],
+		"why":       payload["why"],
+		"receipt":   payload["receipt"],
+		"atUnix":    payload["atUnix"],
 	}
 }
